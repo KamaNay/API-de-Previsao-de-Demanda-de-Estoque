@@ -6,6 +6,7 @@ from pathlib import Path
 ROOT = Path(__file__).parent.parent
 BUILD = ROOT / "build"
 SRC = ROOT / "src" / "lambda_api"
+AUTOMATION_SRC = ROOT / "src" / "automation"
 FUNCTION_FILES = ["handler.py", "db.py", "inference.py", "schemas.py", "features.py", "model.pkl"]
 
 
@@ -53,6 +54,16 @@ def build_function():
     print(f"Function zip created at: {function_zip}")
 
 
+def build_automation():
+    # a Lambda de automação é um arquivo só e usa o mesmo layer da API
+    staging = BUILD / "automation_staging"
+    shutil.rmtree(staging, ignore_errors=True)
+    staging.mkdir(parents=True, exist_ok=True)
+    shutil.copy(AUTOMATION_SRC / "daily_job.py", staging)
+    shutil.make_archive(str(BUILD / "automation"), "zip", root_dir=staging)
+    print(f"Automation zip created at: {BUILD / 'automation.zip'}")
+
+
 def folder_size_mb(folder):
     total_size = sum(f.stat().st_size for f in folder.rglob("*") if f.is_file())
     return total_size / (1024 * 1024)
@@ -68,6 +79,7 @@ if __name__ == "__main__":
     run_sync()
     build_layer()
     build_function()
+    build_automation()
 
     layer_mb = folder_size_mb(BUILD / "layer")
     function_mb = folder_size_mb(BUILD / "function_staging")
