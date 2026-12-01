@@ -6,10 +6,13 @@ jobs:
   test:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
-      - run: pip install pandas numpy pytest ruff
+      # mesmas dependências da Lambda, para os testes da API rodarem com as versões de produção
+      - run: pip install -r requirements-lambda.txt pytest httpx ruff
+      # copia features.py e o modelo para src/lambda_api (arquivos gerados, fora do Git)
+      - run: python scripts/sync_shared_code.py
       - run: ruff check src scripts tests
       - run: pytest -q
