@@ -72,64 +72,9 @@ Como o gerador não conhece nada além de 2017, o MAE ao longo do tempo no dashb
 | `store_pred` | Previsões geradas, com a venda real preenchida depois que o dia acontece. Permite calcular MAE e RMSE ao longo do tempo. |
 | `sim_state` | Uma única linha com a data simulada atual. |
 
-Um **trigger** em `store_pred` (`AFTER UPDATE`) copia a venda real para `sales_history` assim que `actual_sales` é preenchido, usando `ON CONFLICT DO UPDATE` para que reprocessar o mesmo dia atualize a linha em vez de duplicá-la. Foi uma escolha deliberada: a sincronização vale para qualquer cliente que escreva na tabela, e não depende de cada script lembrar de gravar nas duas tabelas. O custo é que essa lógica fica no banco e não no código Python, por isso ela é documentada aqui.
+Um **trigger** em `store_pred` (`AFTER UPDATE`) copia a venda real para `sales_history` assim que `actual_sales` é preenchido, usando `ON CONFLICT DO UPDATE` para que reprocessar o mesmo dia atualize a linha em vez de duplicá-la. Foi uma escolha deliberada: a sincronização vale para qualquer cliente que escreva na tabela, e não depende de cada script lembrar de gravar nas duas tabelas. O custo é que essa lógica fica no banco e não no código Python, por isso ela é documentada aqui e versionada em `sql/schema.sql`.
 
-<details>
-<summary>SQL das tabelas e do trigger</summary>
-
-```sql
-CREATE TABLE sales_history (
-  store int,
-  item int,
-  sale_date date,
-  sale float NOT NULL,
-  PRIMARY KEY (store, item, sale_date)
-);
-
-CREATE TABLE store_pred (
-  store int,
-  item int,
-  forecast_date date,
-  actual_sales float,
-  predicted_sales float NOT NULL,
-  created_at timestamp DEFAULT NOW(),
-  PRIMARY KEY (store, item, forecast_date)
-);
-
-CREATE TABLE sim_state (
-  id smallint PRIMARY KEY DEFAULT 1 CHECK (id = 1),
-  simulated_date date NOT NULL
-);
-
-CREATE OR REPLACE FUNCTION sync_actual_sales()
-RETURNS TRIGGER AS $$
-BEGIN
-  IF NEW.actual_sales IS NOT NULL THEN
-    INSERT INTO sales_history (store, item, sale_date, sale)
-    VALUES (NEW.store, NEW.item, NEW.forecast_date, NEW.actual_sales)
-    ON CONFLICT (store, item, sale_date)
-    DO UPDATE SET sale = EXCLUDED.sale;
-  END IF;
-  RETURN NEW;
-END;
-$$ LANGUAGE plpgsql;
-
-CREATE TRIGGER trg_sync_actual_sales
-AFTER UPDATE ON store_pred
-FOR EACH ROW
-EXECUTE FUNCTION sync_actual_sales();
-
--- RLS ligado e sem políticas: bloqueia o acesso pela API pública do Supabase.
--- A aplicação conecta direto no PostgreSQL como dona das tabelas.
-ALTER TABLE sales_history ENABLE ROW LEVEL SECURITY;
-ALTER TABLE store_pred ENABLE ROW LEVEL SECURITY;
-ALTER TABLE sim_state ENABLE ROW LEVEL SECURITY;
-
--- Estado inicial da simulação
-INSERT INTO sim_state (id, simulated_date) VALUES (1, '2017-12-31');
-```
-
-</details>
+O SQL completo (tabelas, chaves, índice, trigger, RLS e estado inicial) está em [`sql/schema.sql`](sql/schema.sql), igual ao banco em produção.
 
 ## API
 
@@ -263,7 +208,7 @@ Isso gera `artifacts/model.pkl` (modelo e metadados) e `artifacts/metrics.json`.
 
 **2. Banco de dados**
 
-Crie um projeto no Supabase, rode o SQL da seção Banco de dados e carregue o histórico:
+Crie um projeto no Supabase, rode `sql/schema.sql` no SQL Editor e carregue o histórico:
 
 ```bash
 python scripts/backfill_sales_history.py
@@ -303,11 +248,18 @@ A Lambda de automação usa o mesmo layer. Configure o handler `daily_job.handle
 **5. Testes**
 
 ```bash
-pip install pytest
+pip install -r requirements-lambda.txt pytest httpx
+python scripts/sync_shared_code.py
 pytest -q
 ```
 
-Os testes rodam sem banco, sem rede e sem o modelo. O CI (`.github/workflows/ci.yml`) roda `ruff` e `pytest` a cada push.
+Os testes rodam sem banco e sem rede. Os da API usam o modelo real, copiado para `src/lambda_api` pelo `sync_shared_code.py`, e as mesmas dependências da Lambda. O banco é substituído por dados falsos, e qualquer tentativa de conexão real falha. O CI (`.github/workflows/ci.yml`) roda `ruff` e `pytest` a cada push.
+
+| Arquivo | O que garante |
+|---|---|
+| `test_features.py` | Lags e médias móveis não cruzam séries nem incluem o dia previsto; a linha de features da API é igual à do treino; o lote dá o mesmo resultado que a previsão individual |
+| `test_api.py` | Respostas 200, 403, 422, 500 e 503 dos dois endpoints; série inválida não derruba o lote; loja desconhecida é recusada antes de ir ao banco; erro de conexão é repetido com conexão nova, e erro de SQL não |
+| `test_automation.py` | Venda simulada determinística e coerente com o perfil; a automação recusa resposta da API com data errada, série faltando ou com erro |
 
 ## Estrutura do projeto
 
@@ -336,9 +288,12 @@ Os testes rodam sem banco, sem rede e sem o modelo. O CI (`.github/workflows/ci.
 ├── artifacts/
 │   ├── model.pkl                    # modelo e metadados (versionado: é o que vai para a Lambda)
 │   └── metrics.json                 # métricas de avaliação
+├── sql/
+│   └── schema.sql                   # tabelas, trigger, RLS e estado inicial
 ├── requirements.txt                 # ambiente de desenvolvimento
 ├── tests/
 │   ├── test_features.py             # features, paridade treino/API e validação de séries
+│   ├── test_api.py                  # endpoints HTTP e reconexão com o banco
 │   └── test_automation.py           # venda simulada e checagens da automação
 ├── pytest.ini
 ├── requirements-lambda.txt          # dependências da Lambda
@@ -349,11 +304,9 @@ Os testes rodam sem banco, sem rede e sem o modelo. O CI (`.github/workflows/ci.
 
 - O modelo não é retreinado conforme a simulação avança. Como `year` é uma feature e o treino só viu 2013–2017, as previsões para 2018 em diante tratam o ano como o mais recente já visto.
 - A venda "real" da simulação diária é gerada sinteticamente a partir do perfil de 2017, então o monitoramento de acurácia no banco mostra o funcionamento do fluxo, e não o desempenho em dados de produção reais.
-- Os testes cobrem as features, a validação de séries e a venda simulada. O endpoint HTTP, a reabertura de conexão com o banco e a transação da automação ainda não têm testes automatizados.
+- A transação da automação (gravação no banco e trava de `sim_state`) não tem teste automatizado: foi validada executando a Lambda contra o banco real.
 
 ## Próximos passos
 
 - Deploy da Lambda de automação e agendamento diário no EventBridge.
 - Dashboard no Power BI conectado ao Supabase, com previsto contra real e MAE/RMSE ao longo do tempo.
-- Exportar o schema do banco para `sql/schema.sql` no repositório.
-- Testes do endpoint HTTP e da reabertura de conexão com o banco.
