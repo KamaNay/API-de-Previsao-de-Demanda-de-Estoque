@@ -14,7 +14,8 @@ Dataset: [Store Item Demand Forecasting Challenge](https://www.kaggle.com/c/dema
 | API de inferência, validada localmente | Concluída |
 | Empacotamento para AWS Lambda (layer + função) | Concluído |
 | Deploy na AWS Lambda (Function URL protegida por chave de API) | Concluído |
-| Automação diária (EventBridge + segunda Lambda) | Pendente |
+| Automação diária: código da Lambda e testes | Concluído |
+| Automação diária: deploy na AWS (EventBridge + segunda Lambda) | Pendente |
 | Dashboard de monitoramento do modelo (Power BI) | Pendente |
 
 A demonstração ao vivo está prevista para ficar disponível até 21 de janeiro de 2027, quando termina o plano gratuito da AWS usado no projeto. Depois disso, o repositório continua reproduzível a partir do código e dos scripts de build.
@@ -44,11 +45,24 @@ flowchart LR
 - **Lambda de inferência:** carrega o modelo uma vez (cold start), lê os últimos 365 dias da série no banco, monta as features com o mesmo código do treino e devolve a previsão do dia seguinte.
 - **Supabase (PostgreSQL):** histórico de vendas, previsões e o "relógio" da simulação.
 - **S3:** cópia do dataset bruto e área de passagem do pacote de dependências da Lambda.
-- **Lambda de automação e EventBridge:** ainda não implementados. A ideia é rodar uma vez por dia, pedir as previsões, registrar a venda real simulada do dia e avançar a data da simulação.
+- **Lambda de automação e EventBridge:** uma vez por dia, a Lambda pede as previsões à API, gera a venda real simulada do dia e avança a data da simulação (veja a seção Automação diária). O código está pronto; o agendamento no EventBridge ainda não foi criado.
 
 ### Tempo simulado
 
 O dataset termina em 31/12/2017, então o projeto usa uma data simulada em vez do relógio real. A tabela `sim_state` guarda o último dia com venda real conhecida, e a API prevê sempre o dia seguinte a ele.
+
+### Automação diária
+
+Cada execução de `src/automation/daily_job.py` avança **um dia** da simulação:
+
+1. Lê a data em `sim_state` e o perfil de vendas de 2017.
+2. Pede a previsão das 500 séries numa única chamada ao `/predict/batch`. Se a API recusar qualquer série, devolver outra data ou não devolver alguma série, a execução para sem gravar nada.
+3. Gera a venda simulada do dia.
+4. Numa única transação: trava a linha de `sim_state` (`FOR UPDATE`) e confere se a data é a mesma do passo 1, insere as previsões em `store_pred`, preenche `actual_sales` (o trigger copia o valor para `sales_history`) e avança `sim_state`. Qualquer erro desfaz tudo, e duas execuções simultâneas não avançam o mesmo dia duas vezes.
+
+**Venda simulada.** O valor esperado de cada série é o nível médio dela em 2017 multiplicado por um fator do dia da semana e por um fator do mês, ambos calculados com os dados de 2017. A variação vem de um sorteio de Poisson (adequado para contagens), com semente definida por loja, item e data: reexecutar o mesmo dia gera o mesmo valor. O perfil usa só 2017, então as vendas simuladas que entram no banco depois nunca realimentam o próprio perfil.
+
+Como o gerador não conhece nada além de 2017, o MAE ao longo do tempo no dashboard **mostra o fluxo de monitoramento funcionando, não o desempenho do modelo em produção**. A medida de qualidade do modelo é o resultado do holdout.
 
 ## Banco de dados
 
@@ -274,15 +288,17 @@ uvicorn handler:app --reload
 
 A documentação interativa fica em `http://127.0.0.1:8000/docs`. Nela, preencha o campo `x-api-key` de cada requisição.
 
-**4. Pacote para a Lambda**
+**4. Pacotes para a Lambda**
 
 ```bash
 python scripts/build_lambda.py
 ```
 
-Gera `build/layer.zip` (dependências para Linux e Python 3.12) e `build/function.zip` (código e modelo). O script falha se o total passar do limite de 250 MB da Lambda. Tamanhos atuais: layer de cerca de 224 MB descompactado (70 MB de zip) e função de cerca de 6 MB, total de aproximadamente 230 MB.
+Gera `build/layer.zip` (dependências para Linux e Python 3.12), `build/function.zip` (API: código e modelo) e `build/automation.zip` (Lambda de automação). O script falha se o total passar do limite de 250 MB da Lambda. Tamanhos atuais: layer de cerca de 224 MB descompactado (70 MB de zip) e função de cerca de 6 MB, total de aproximadamente 230 MB.
 
 Na Lambda (Python 3.12), o handler é `handler.handler`, e `DATABASE_URL` e `API_KEY` são configuradas como variáveis de ambiente da função.
+
+A Lambda de automação usa o mesmo layer. Configure o handler `daily_job.handler`, as variáveis `DATABASE_URL`, `API_KEY` e `API_URL` (a Function URL da API) e timeout de 120 segundos. No EventBridge, agende uma execução por dia e defina zero tentativas automáticas, para uma nova tentativa não avançar a simulação de novo caso o resultado da primeira se perca.
 
 **5. Testes**
 
@@ -304,6 +320,8 @@ Os testes rodam sem banco, sem rede e sem o modelo. O CI (`.github/workflows/ci.
 ├── src/
 │   ├── features.py                  # engenharia de features (fonte única)
 │   ├── train.py                     # split, baseline, treino, avaliação, exportação
+│   ├── automation/
+│   │   └── daily_job.py             # Lambda diária: previsão, venda simulada e avanço da data
 │   └── lambda_api/
 │       ├── handler.py               # API FastAPI + Mangum
 │       ├── db.py                    # acesso ao PostgreSQL
@@ -320,7 +338,8 @@ Os testes rodam sem banco, sem rede e sem o modelo. O CI (`.github/workflows/ci.
 │   └── metrics.json                 # métricas de avaliação
 ├── requirements.txt                 # ambiente de desenvolvimento
 ├── tests/
-│   └── test_features.py             # features, paridade treino/API e validação de séries
+│   ├── test_features.py             # features, paridade treino/API e validação de séries
+│   └── test_automation.py           # venda simulada e checagens da automação
 ├── pytest.ini
 ├── requirements-lambda.txt          # dependências da Lambda
 └── README.md
@@ -329,12 +348,12 @@ Os testes rodam sem banco, sem rede e sem o modelo. O CI (`.github/workflows/ci.
 ## Limitações conhecidas
 
 - O modelo não é retreinado conforme a simulação avança. Como `year` é uma feature e o treino só viu 2013–2017, as previsões para 2018 em diante tratam o ano como o mais recente já visto.
-- A venda "real" da simulação diária será gerada sinteticamente, então o monitoramento de acurácia no banco mostra o funcionamento do fluxo, e não o desempenho em dados de produção reais.
-- Os testes cobrem as features e a validação de séries. O endpoint HTTP e a reabertura de conexão com o banco ainda não têm testes.
+- A venda "real" da simulação diária é gerada sinteticamente a partir do perfil de 2017, então o monitoramento de acurácia no banco mostra o funcionamento do fluxo, e não o desempenho em dados de produção reais.
+- Os testes cobrem as features, a validação de séries e a venda simulada. O endpoint HTTP, a reabertura de conexão com o banco e a transação da automação ainda não têm testes automatizados.
 
 ## Próximos passos
 
-- Lambda de automação diária com EventBridge.
+- Deploy da Lambda de automação e agendamento diário no EventBridge.
 - Dashboard no Power BI conectado ao Supabase, com previsto contra real e MAE/RMSE ao longo do tempo.
 - Exportar o schema do banco para `sql/schema.sql` no repositório.
 - Testes do endpoint HTTP e da reabertura de conexão com o banco.
