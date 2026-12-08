@@ -223,3 +223,6 @@ src/lambda_api/features.py
 src/lambda_api/model.pkl
 
 data/train.csv
+
+# Configurações locais do Claude Code
+.claude/
