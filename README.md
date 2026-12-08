@@ -2,6 +2,10 @@
 
 Pipeline de machine learning de ponta a ponta para prever a demanda diária de varejo: da análise exploratória ao modelo servido por uma API serverless, com histórico e previsões guardados em PostgreSQL. O foco do projeto não é a sofisticação do modelo, e sim a engenharia em volta dele: features sem vazamento de dados, validação temporal correta, comparação honesta contra um baseline e uma API que responde de forma estável e recusa pedidos inválidos com erros claros.
 
+**Resultado:** erro absoluto médio (MAE) 34,5% menor que o de um baseline ingênuo no holdout de 2017. O modelo é servido por uma API na AWS Lambda e monitorado todo dia por uma automação agendada e por um dashboard em Power BI.
+
+![Dashboard: erro do modelo contra o baseline ao longo do tempo](docs/img/dashboard-2-erro-no-tempo.png)
+
 Dataset: [Store Item Demand Forecasting Challenge](https://www.kaggle.com/c/demand-forecasting-kernels-only) (Kaggle). São 5 anos de vendas diárias (2013–2017), 10 lojas × 50 itens e 913.000 registros.
 
 ## Status
@@ -15,8 +19,8 @@ Dataset: [Store Item Demand Forecasting Challenge](https://www.kaggle.com/c/dema
 | Empacotamento para AWS Lambda (layer + função) | Concluído |
 | Deploy na AWS Lambda (Function URL protegida por chave de API) | Concluído |
 | Automação diária: código da Lambda e testes | Concluído |
-| Automação diária: deploy na AWS (EventBridge + segunda Lambda) | Pendente |
-| Dashboard de monitoramento do modelo (Power BI) | Pendente |
+| Automação diária: deploy na AWS (EventBridge Scheduler + segunda Lambda) | Concluído, rodando todo dia às 08:00 (America/Sao_Paulo) |
+| Dashboard de monitoramento do modelo (Power BI) | Concluído |
 
 A demonstração ao vivo está prevista para ficar disponível até 21 de janeiro de 2027, quando termina o plano gratuito da AWS usado no projeto. Depois disso, o repositório continua reproduzível a partir do código e dos scripts de build.
 
@@ -36,16 +40,17 @@ Modelo avaliado no último trimestre de 2017 (holdout fora da amostra de treino)
 ```mermaid
 flowchart LR
     EB["EventBridge<br/>(agendamento diário)"] --> L2["Lambda de automação"]
-    L2 -->|"POST /predict"| L1["Lambda de inferência<br/>FastAPI + Mangum"]
+    L2 -->|"POST /predict/batch"| L1["Lambda de inferência<br/>FastAPI + Mangum"]
     L1 -->|"lê histórico de vendas"| DB[("Supabase<br/>PostgreSQL")]
     L2 -->|"grava previsão e venda real"| DB
     S3[("S3<br/>dados brutos e pacotes de deploy")] -.->|"carga inicial"| DB
+    DB -->|"view reporting.predictions"| PBI["Power BI<br/>dashboard"]
 ```
 
 - **Lambda de inferência:** carrega o modelo uma vez (cold start), lê os últimos 365 dias da série no banco, monta as features com o mesmo código do treino e devolve a previsão do dia seguinte.
 - **Supabase (PostgreSQL):** histórico de vendas, previsões e o "relógio" da simulação.
 - **S3:** cópia do dataset bruto e área de passagem do pacote de dependências da Lambda.
-- **Lambda de automação e EventBridge:** uma vez por dia, a Lambda pede as previsões à API, gera a venda real simulada do dia e avança a data da simulação (veja a seção Automação diária). O código está pronto; o agendamento no EventBridge ainda não foi criado.
+- **Lambda de automação e EventBridge Scheduler:** uma vez por dia, a Lambda pede as previsões à API, gera a venda real simulada do dia e avança a data da simulação (veja a seção Automação diária). Roda todo dia às 08:00.
 
 ### Tempo simulado
 
@@ -64,6 +69,8 @@ Cada execução de `src/automation/daily_job.py` avança **um dia** da simulaç�
 
 Como o gerador não conhece nada além de 2017, o MAE ao longo do tempo no dashboard **mostra o fluxo de monitoramento funcionando, não o desempenho do modelo em produção**. A medida de qualidade do modelo é o resultado do holdout.
 
+**Agendamento.** Um EventBridge Scheduler (`0 8 * * ? *`, fuso America/Sao_Paulo) dispara a Lambda `demanda-automacao` uma vez por dia, sem tentativas automáticas. Se uma execução falhar, o dia fica sem previsão e nada é gravado pela metade, por causa da transação do passo 4.
+
 ## Banco de dados
 
 | Tabela | Conteúdo |
@@ -71,10 +78,32 @@ Como o gerador não conhece nada além de 2017, o MAE ao longo do tempo no dashb
 | `sales_history` | Histórico real de vendas por loja, item e dia. Carga inicial com as 913.000 linhas do dataset. |
 | `store_pred` | Previsões geradas, com a venda real preenchida depois que o dia acontece. Permite calcular MAE e RMSE ao longo do tempo. |
 | `sim_state` | Uma única linha com a data simulada atual. |
+| `reporting.predictions` (view) | Fonte do dashboard: previsto, real e erro por série e dia, com o erro do baseline ingênuo (t-7) no mesmo dia. |
 
 Um **trigger** em `store_pred` (`AFTER UPDATE`) copia a venda real para `sales_history` assim que `actual_sales` é preenchido, usando `ON CONFLICT DO UPDATE` para que reprocessar o mesmo dia atualize a linha em vez de duplicá-la. Foi uma escolha deliberada: a sincronização vale para qualquer cliente que escreva na tabela, e não depende de cada script lembrar de gravar nas duas tabelas. O custo é que essa lógica fica no banco e não no código Python, por isso ela é documentada aqui e versionada em `sql/schema.sql`.
 
-O SQL completo (tabelas, chaves, índice, trigger, RLS e estado inicial) está em [`sql/schema.sql`](sql/schema.sql), igual ao banco em produção.
+O dashboard lê o banco com o usuário `powerbi_reader`, que só tem `SELECT` na view `reporting.predictions`: não enxerga as tabelas, não grava e não cria objetos. A view fica num schema próprio, fora da API pública do Supabase.
+
+O SQL completo (tabelas, chaves, índice, trigger, RLS, view do dashboard, usuário de leitura e estado inicial) está em [`sql/schema.sql`](sql/schema.sql), igual ao banco em produção.
+
+## Dashboard de monitoramento
+
+O dashboard em Power BI ([`powerbi/previsao_estoque.pbix`](powerbi/previsao_estoque.pbix), três páginas, com PDF em [`powerbi/previsao_estoque.pdf`](powerbi/previsao_estoque.pdf)) lê a view `reporting.predictions` em modo Import, pelo pooler do Supabase e com o usuário `powerbi_reader`. O tema visual está em [`powerbi/tema-previsao-demanda.json`](powerbi/tema-previsao-demanda.json). Para atualizar os dados é preciso ter acesso ao banco; as imagens abaixo mostram o resultado.
+
+![Página 1: previsto contra real por dia](docs/img/dashboard-1-monitoramento.png)
+
+![Página 2: erro do modelo e do baseline ao longo do tempo](docs/img/dashboard-2-erro-no-tempo.png)
+
+![Página 3: erro por loja e por item](docs/img/dashboard-3-loja-e-item.png)
+
+**Como ler.**
+
+- Cores fixas em todas as páginas: azul é o modelo, laranja é o baseline (t-7), cinza é a venda real, e a linha cinza tracejada é o MAE do holdout (5,95).
+- Medidas em DAX: MAE, RMSE, WAPE, viés (previsto menos real) e ganho sobre o baseline, calculado como 1 − MAE do modelo / MAE do baseline.
+- Nos 8 dias simulados das capturas (01/01 a 08/01/2018, 500 séries por dia), o MAE foi 5,16, o ganho sobre o baseline foi 34,6% e o RMSE foi 6,66 contra 10,39 do baseline. O ganho acompanha o do holdout (34,5%).
+- O erro absoluto cresce com o volume de vendas do item (página 3), por isso a comparação entre lojas usa também a WAPE.
+
+**O viés positivo vem do simulador, não do modelo.** Nos dias simulados o modelo prevê em média cerca de 4% acima do real, mas no holdout de 2017 o viés é praticamente zero. A explicação mais provável é que a venda simulada usa o nível médio de 2017 sem crescimento anual, enquanto os dados reais cresceram cerca de 3,9% de 2016 para 2017 e o modelo projeta essa tendência. É uma hipótese que os números sustentam, não uma comprovação. O dashboard mostrou o desvio e a investigação encontrou a causa, que é o uso esperado do monitoramento.
 
 ## API
 
@@ -289,7 +318,13 @@ Os testes rodam sem banco e sem rede. Os da API usam o modelo real, copiado para
 │   ├── model.pkl                    # modelo e metadados (versionado: é o que vai para a Lambda)
 │   └── metrics.json                 # métricas de avaliação
 ├── sql/
-│   └── schema.sql                   # tabelas, trigger, RLS e estado inicial
+│   └── schema.sql                   # tabelas, trigger, RLS, view do dashboard e usuário de leitura
+├── powerbi/
+│   ├── previsao_estoque.pbix        # dashboard (3 páginas)
+│   ├── previsao_estoque.pdf         # exportação do dashboard
+│   └── tema-previsao-demanda.json   # tema de cores e fontes
+├── docs/
+│   └── img/                         # capturas do dashboard usadas neste README
 ├── requirements.txt                 # ambiente de desenvolvimento
 ├── tests/
 │   ├── test_features.py             # features, paridade treino/API e validação de séries
@@ -303,10 +338,12 @@ Os testes rodam sem banco e sem rede. Os da API usam o modelo real, copiado para
 ## Limitações conhecidas
 
 - O modelo não é retreinado conforme a simulação avança. Como `year` é uma feature e o treino só viu 2013–2017, as previsões para 2018 em diante tratam o ano como o mais recente já visto.
+- O monitoramento mostra um viés positivo de cerca de 4% nos dias simulados, que vem do simulador (sem crescimento anual) e não do modelo; ver a seção do dashboard.
 - A venda "real" da simulação diária é gerada sinteticamente a partir do perfil de 2017, então o monitoramento de acurácia no banco mostra o funcionamento do fluxo, e não o desempenho em dados de produção reais.
 - A transação da automação (gravação no banco e trava de `sim_state`) não tem teste automatizado: foi validada executando a Lambda contra o banco real.
 
 ## Próximos passos
 
-- Deploy da Lambda de automação e agendamento diário no EventBridge.
-- Dashboard no Power BI conectado ao Supabase, com previsto contra real e MAE/RMSE ao longo do tempo.
+- Alarme no CloudWatch para falhas da Lambda de automação: o agendamento não repete execuções (de propósito, para não avançar a simulação duas vezes), então hoje um dia com erro só aparece no banco.
+- Incluir crescimento anual no simulador de vendas, para o monitoramento refletir melhor um cenário de produção.
+- Retreinar o modelo conforme a simulação avança.
