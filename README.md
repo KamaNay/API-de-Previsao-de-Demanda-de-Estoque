@@ -103,7 +103,14 @@ O dashboard em Power BI ([`powerbi/previsao_estoque.pbix`](powerbi/previsao_esto
 - Nos 8 dias simulados das capturas (01/01 a 08/01/2018, 500 séries por dia), o MAE foi 5,16, o ganho sobre o baseline foi 34,6% e o RMSE foi 6,66 contra 10,39 do baseline. O ganho acompanha o do holdout (34,5%).
 - O erro absoluto cresce com o volume de vendas do item (página 3), por isso a comparação entre lojas usa também a WAPE.
 
-**O viés positivo vem do simulador, não do modelo.** Nos dias simulados o modelo prevê em média cerca de 4% acima do real, mas no holdout de 2017 o viés é praticamente zero. A explicação mais provável é que a venda simulada usa o nível médio de 2017 sem crescimento anual, enquanto os dados reais cresceram cerca de 3,9% de 2016 para 2017 e o modelo projeta essa tendência. É uma hipótese que os números sustentam, não uma comprovação. O dashboard mostrou o desvio e a investigação encontrou a causa, que é o uso esperado do monitoramento.
+**O viés positivo vem do simulador, não do modelo.** Nos dias simulados o modelo prevê em média cerca de 4% acima do real, mas no holdout de 2017 o viés é praticamente zero. A venda simulada usa o nível médio de 2017 sem crescimento anual, enquanto os dados reais cresceram 3,9% de 2016 para 2017 e o modelo projeta essa tendência para 2018. A comparação com janeiro de 2017, por dia da semana, confirma:
+
+| Primeiros 8 dias de 2018 | Em relação a janeiro de 2017 |
+|---|---|
+| Previsão do modelo | 2% a 5% acima (cerca de 4% em média) |
+| Venda simulada | de 2% abaixo a 2% acima (cerca de 0% em média) |
+
+O dashboard mostrou o desvio e a investigação encontrou a causa, que é o uso esperado do monitoramento.
 
 ## API
 
