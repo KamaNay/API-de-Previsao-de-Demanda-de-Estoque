@@ -1,0 +1,37 @@
+{
+  "name": "Previsão de Demanda",
+  "dataColors": ["#257DE0", "#E76624", "#00B894", "#F2A600", "#EE7FAC", "#008A17", "#6A4CE2", "#EC4647"],
+  "background": "#FFFFFF",
+  "foreground": "#191919",
+  "tableAccent": "#257DE0",
+  "textClasses": {
+    "callout": { "fontSize": 26, "fontFace": "Segoe UI Semibold", "color": "#191919" },
+    "title":   { "fontSize": 12, "fontFace": "Segoe UI Semibold", "color": "#191919" },
+    "header":  { "fontSize": 11, "fontFace": "Segoe UI Semibold", "color": "#191919" },
+    "label":   { "fontSize": 10, "fontFace": "Segoe UI", "color": "#666666" }
+  },
+  "visualStyles": {
+    "*": {
+      "*": {
+        "background": [{ "show": true, "color": { "solid": { "color": "#FFFFFF" } }, "transparency": 0 }],
+        "border": [{ "show": true, "color": { "solid": { "color": "#E7E7E7" } }, "radius": 8 }],
+        "dropShadow": [{ "show": false }],
+        "title": [{ "show": true, "fontColor": { "solid": { "color": "#191919" } }, "fontSize": 12, "fontFamily": "Segoe UI Semibold", "alignment": "left" }],
+        "legend": [{ "show": true, "position": "TopLeft", "labelColor": { "solid": { "color": "#666666" } }, "fontSize": 10 }],
+        "valueAxis": [{ "gridlineShow": true, "gridlineColor": { "solid": { "color": "#E7E7E7" } }, "labelColor": { "solid": { "color": "#666666" } }, "titleColor": { "solid": { "color": "#666666" } }, "fontSize": 10 }],
+        "categoryAxis": [{ "gridlineShow": false, "labelColor": { "solid": { "color": "#666666" } }, "titleColor": { "solid": { "color": "#666666" } }, "fontSize": 10 }]
+      }
+    },
+    "lineChart": {
+      "*": {
+        "lineStyles": [{ "strokeWidth": 2, "showMarker": true, "markerSize": 4 }]
+      }
+    },
+    "page": {
+      "*": {
+        "background": [{ "color": { "solid": { "color": "#F9F9F9" } }, "transparency": 0 }],
+        "outspace": [{ "color": { "solid": { "color": "#F9F9F9" } }, "transparency": 0 }]
+      }
+    }
+  }
+}
